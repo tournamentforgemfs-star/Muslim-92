@@ -1,0 +1,6 @@
+{
+  "name": "Muslim 92",
+  "description": "Muslim 92 full-screen app with Islamic geometric lattice animated splash screen.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

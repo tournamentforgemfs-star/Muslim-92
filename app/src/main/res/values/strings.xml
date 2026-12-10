@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">Muslim 92</string>
+    <string name="official_logo_desc">Official App Logo</string>
+    <string name="loading_website">Loading…</string>
+    <string name="offline_title">No Internet Connection</string>
+    <string name="offline_subtitle">Please check your Wi-Fi or mobile data connection and try again.</string>
+    <string name="retry">Retry</string>
+    <string name="exit_dialog_title">Exit App</string>
+    <string name="exit_dialog_message">Are you sure you want to close the application?</string>
+    <string name="exit_confirm">Exit</string>
+    <string name="cancel">Cancel</string>
+</resources>

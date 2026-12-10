@@ -39,6 +39,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -46,17 +47,23 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -65,6 +72,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -76,9 +85,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.AppConfig
 import com.example.R
 import com.example.ui.theme.IslamicGreen
@@ -91,19 +104,43 @@ import kotlinx.coroutines.delay
 fun FullScreenWebViewScreen(
   targetUrl: String = AppConfig.TARGET_WEBSITE_URL,
   isActive: Boolean = true,
+  suppressInitialLoader: Boolean = false,
+  onDestinationReady: () -> Unit = {},
   onExitApp: () -> Unit,
 ) {
   val context = LocalContext.current
+  val lifecycleOwner = LocalLifecycleOwner.current
   val mainHandler = remember { Handler(Looper.getMainLooper()) }
   var isLoading by remember { mutableStateOf(true) }
   var hasError by remember { mutableStateOf(!isNetworkAvailable(context)) }
+  var destinationCommitted by remember { mutableStateOf(false) }
   var showExitDialog by remember { mutableStateOf(false) }
   var fullscreenView by remember { mutableStateOf<View?>(null) }
   var fullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+  var popupWebView by remember { mutableStateOf<WebView?>(null) }
+  var popupTitle by remember { mutableStateOf("") }
+  var popupProgress by remember { mutableIntStateOf(0) }
   var fileUploadCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
   var pendingWebPermissionRequest by remember { mutableStateOf<PermissionRequest?>(null) }
   var pendingGeoOrigin by remember { mutableStateOf<String?>(null) }
   var pendingGeoCallback by remember { mutableStateOf<GeolocationPermissions.Callback?>(null) }
+
+  fun closePopupWebView() {
+    val active = popupWebView ?: return
+    popupWebView = null
+    popupTitle = ""
+    popupProgress = 0
+    CookieManager.getInstance().flush()
+    (active.parent as? ViewGroup)?.removeView(active)
+    active.stopLoading()
+    active.destroy()
+  }
+
+  LaunchedEffect(hasError) {
+    if (hasError) {
+      onDestinationReady()
+    }
+  }
 
   val filePickerLauncher =
     rememberLauncherForActivityResult(
@@ -158,29 +195,7 @@ fun FullScreenWebViewScreen(
         isFocusable = true
         isFocusableInTouchMode = true
 
-        settings.apply {
-          javaScriptEnabled = true
-          domStorageEnabled = true
-          databaseEnabled = true
-          setGeolocationEnabled(true)
-          loadsImagesAutomatically = true
-          useWideViewPort = true
-          loadWithOverviewMode = true
-          setSupportZoom(true)
-          builtInZoomControls = true
-          displayZoomControls = false
-          setSupportMultipleWindows(true)
-          javaScriptCanOpenWindowsAutomatically = true
-          mediaPlaybackRequiresUserGesture = false
-          allowFileAccess = false
-          allowContentAccess = false
-          mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-          cacheMode = WebSettings.LOAD_DEFAULT
-          userAgentString = userAgentString.replace("; wv", "")
-        }
-
-        CookieManager.getInstance().setAcceptCookie(true)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+        configureWebViewSettings(this)
 
         setDownloadListener(
           DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
@@ -195,31 +210,7 @@ fun FullScreenWebViewScreen(
               request: WebResourceRequest?,
             ): Boolean {
               val uri = request?.url ?: return false
-              val scheme = uri.scheme?.lowercase() ?: return false
-              if (scheme == "http" || scheme == "https" || scheme == "about") {
-                return false
-              }
-              if (scheme == "intent") {
-                runCatching {
-                  val intent = Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
-                  val fallbackUrl = intent.getStringExtra("browser_fallback_url")
-                  if (!fallbackUrl.isNullOrBlank()) {
-                    view?.loadUrl(fallbackUrl)
-                  } else {
-                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    context.startActivity(intent)
-                  }
-                }
-                return true
-              }
-              runCatching {
-                val intent =
-                  Intent(Intent.ACTION_VIEW, uri).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                  }
-                context.startActivity(intent)
-              }
-              return true
+              return handleCustomSchemeUrl(context, view, uri)
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -228,12 +219,26 @@ fun FullScreenWebViewScreen(
             }
 
             override fun onPageCommitVisible(view: WebView?, url: String?) {
-              isLoading = false
+              val isCookieGate = url?.contains("__cookie_check", ignoreCase = true) == true
+              if (!isCookieGate) {
+                isLoading = false
+                if (!destinationCommitted) {
+                  destinationCommitted = true
+                  mainHandler.postDelayed({ onDestinationReady() }, 220L)
+                }
+              }
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
-              isLoading = false
               CookieManager.getInstance().flush()
+              val isCookieGate = url?.contains("__cookie_check", ignoreCase = true) == true
+              if (!isCookieGate) {
+                isLoading = false
+                if (!destinationCommitted) {
+                  destinationCommitted = true
+                  onDestinationReady()
+                }
+              }
             }
 
             override fun onReceivedError(
@@ -254,6 +259,7 @@ fun FullScreenWebViewScreen(
                 if (isRealNetworkFailure) {
                   isLoading = false
                   hasError = true
+                  onDestinationReady()
                 }
               }
             }
@@ -264,6 +270,7 @@ fun FullScreenWebViewScreen(
             ): Boolean {
               isLoading = false
               hasError = true
+              onDestinationReady()
               return true
             }
           }
@@ -329,35 +336,111 @@ fun FullScreenWebViewScreen(
               isUserGesture: Boolean,
               resultMsg: android.os.Message?,
             ): Boolean {
-              val result = view?.hitTestResult
-              val data = result?.extra
-              if (!data.isNullOrBlank()) {
-                view.loadUrl(data)
+              val transport = resultMsg?.obj as? WebView.WebViewTransport
+              if (transport == null) {
+                val fallback = view?.hitTestResult?.extra
+                if (!fallback.isNullOrBlank()) {
+                  view.loadUrl(fallback)
+                }
                 return false
               }
-              val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-              val tempWebView = WebView(context)
-              tempWebView.webViewClient =
-                object : WebViewClient() {
-                  override fun shouldOverrideUrlLoading(
-                    v: WebView?,
-                    req: WebResourceRequest?,
-                  ): Boolean {
-                    val target = req?.url?.toString()
-                    if (!target.isNullOrBlank()) {
-                      view?.loadUrl(target)
+
+              closePopupWebView()
+              popupTitle = ""
+              popupProgress = 10
+
+              val child =
+                WebView(context).apply {
+                  layoutParams =
+                    ViewGroup.LayoutParams(
+                      ViewGroup.LayoutParams.MATCH_PARENT,
+                      ViewGroup.LayoutParams.MATCH_PARENT,
+                    )
+                  isFocusable = true
+                  isFocusableInTouchMode = true
+                  configureWebViewSettings(this)
+
+                  webViewClient =
+                    object : WebViewClient() {
+                      override fun shouldOverrideUrlLoading(
+                        v: WebView?,
+                        req: WebResourceRequest?,
+                      ): Boolean {
+                        val uri = req?.url ?: return false
+                        return handleCustomSchemeUrl(context, v, uri)
+                      }
+
+                      override fun onPageStarted(v: WebView?, url: String?, favicon: Bitmap?) {
+                        popupProgress = 15
+                      }
+
+                      override fun onPageFinished(v: WebView?, url: String?) {
+                        popupProgress = 100
+                        CookieManager.getInstance().flush()
+                      }
                     }
-                    tempWebView.destroy()
-                    return true
-                  }
+
+                  webChromeClient =
+                    object : WebChromeClient() {
+                      override fun onReceivedTitle(v: WebView?, title: String?) {
+                        if (!title.isNullOrBlank() && title != "about:blank") {
+                          popupTitle = title
+                        }
+                      }
+
+                      override fun onProgressChanged(v: WebView?, newProgress: Int) {
+                        popupProgress = newProgress
+                      }
+
+                      override fun onCloseWindow(window: WebView?) {
+                        mainHandler.post { closePopupWebView() }
+                      }
+
+                      override fun onCreateWindow(
+                        v: WebView?,
+                        subDialog: Boolean,
+                        subGesture: Boolean,
+                        subResultMsg: android.os.Message?,
+                      ): Boolean {
+                        val subTarget = v?.hitTestResult?.extra
+                        if (!subTarget.isNullOrBlank()) {
+                          v.loadUrl(subTarget)
+                          return false
+                        }
+                        val subTransport =
+                          subResultMsg?.obj as? WebView.WebViewTransport ?: return false
+                        val redirectHelper = WebView(context)
+                        redirectHelper.webViewClient =
+                          object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                              rv: WebView?,
+                              rreq: WebResourceRequest?,
+                            ): Boolean {
+                              val nextUrl = rreq?.url?.toString()
+                              if (!nextUrl.isNullOrBlank()) {
+                                v?.loadUrl(nextUrl)
+                              }
+                              redirectHelper.destroy()
+                              return true
+                            }
+                          }
+                        subTransport.webView = redirectHelper
+                        subResultMsg.sendToTarget()
+                        return true
+                      }
+                    }
                 }
-              transport.webView = tempWebView
+
+              popupWebView = child
+              transport.webView = child
               resultMsg.sendToTarget()
               return true
             }
 
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
-              if (newProgress >= 35) {
+              val currentUrl = view?.url.orEmpty()
+              val isCookieGate = currentUrl.contains("__cookie_check", ignoreCase = true)
+              if (!isCookieGate && newProgress >= 35) {
                 isLoading = false
               }
             }
@@ -396,12 +479,28 @@ fun FullScreenWebViewScreen(
         } else {
           isLoading = false
           hasError = true
+          onDestinationReady()
         }
       }
     }
 
+  DisposableEffect(lifecycleOwner) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+        CookieManager.getInstance().flush()
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose {
+      lifecycleOwner.lifecycle.removeObserver(observer)
+      CookieManager.getInstance().flush()
+    }
+  }
+
   DisposableEffect(webView) {
     onDispose {
+      closePopupWebView()
+      CookieManager.getInstance().flush()
       (webView.parent as? ViewGroup)?.removeView(webView)
       webView.stopLoading()
       webView.destroy()
@@ -410,17 +509,25 @@ fun FullScreenWebViewScreen(
 
   LaunchedEffect(isLoading) {
     if (isLoading) {
-      delay(3500L)
+      delay(4000L)
       isLoading = false
     }
   }
 
   BackHandler(enabled = isActive) {
+    val activePopup = popupWebView
     when {
       fullscreenView != null -> {
         fullscreenCallback?.onCustomViewHidden()
         fullscreenCallback = null
         fullscreenView = null
+      }
+      activePopup != null -> {
+        if (activePopup.canGoBack()) {
+          activePopup.goBack()
+        } else {
+          closePopupWebView()
+        }
       }
       !hasError && webView.canGoBack() -> {
         webView.goBack()
@@ -469,9 +576,9 @@ fun FullScreenWebViewScreen(
       )
     }
 
-    // Minimal initial loader until website's own green loading banner starts painting
+    // Only show minimal spinner if splash is already dismissed and page is still loading
     AnimatedVisibility(
-      visible = isLoading && !hasError,
+      visible = !suppressInitialLoader && isLoading && !hasError,
       enter = fadeIn(),
       exit = fadeOut(),
       modifier = Modifier.align(Alignment.Center),
@@ -480,6 +587,16 @@ fun FullScreenWebViewScreen(
         color = IslamicGreen,
         strokeWidth = 3.dp,
         modifier = Modifier.size(34.dp).testTag("webview_loading_indicator"),
+      )
+    }
+
+    // OAuth / Google Sign-In Popup WebView Overlay (preserves window.opener & cookies)
+    popupWebView?.let { activePopup ->
+      PopupWebViewOverlay(
+        popupView = activePopup,
+        title = popupTitle.ifBlank { stringResource(R.string.popup_signin_title) },
+        progress = popupProgress,
+        onClose = { closePopupWebView() },
       )
     }
 
@@ -590,6 +707,137 @@ private fun OfflineErrorScreen(onRetry: () -> Unit) {
       }
     }
   }
+}
+
+@Composable
+private fun PopupWebViewOverlay(
+  popupView: WebView,
+  title: String,
+  progress: Int,
+  onClose: () -> Unit,
+) {
+  Surface(
+    modifier = Modifier.fillMaxSize().testTag("oauth_popup_overlay"),
+    color = PureWhite,
+  ) {
+    Column(modifier = Modifier.fillMaxSize()) {
+      Row(
+        modifier =
+          Modifier.fillMaxWidth()
+            .background(PureWhite)
+            .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.Lock,
+          contentDescription = null,
+          tint = IslamicGreen,
+          modifier = Modifier.size(16.dp),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+          text = title,
+          style = MaterialTheme.typography.titleSmall,
+          color = MaterialTheme.colorScheme.onSurface,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f),
+        )
+        IconButton(
+          onClick = onClose,
+          modifier = Modifier.size(48.dp).testTag("popup_close_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Close,
+            contentDescription = stringResource(R.string.popup_close_desc),
+            tint = MaterialTheme.colorScheme.onSurface,
+          )
+        }
+      }
+      if (progress in 1..99) {
+        LinearProgressIndicator(
+          progress = { progress / 100f },
+          color = IslamicGreen,
+          trackColor = IslamicGreenTint,
+          modifier = Modifier.fillMaxWidth().height(2.dp),
+        )
+      } else {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+      }
+      key(popupView) {
+        AndroidView(
+          modifier = Modifier.fillMaxWidth().weight(1f),
+          factory = {
+            (popupView.parent as? ViewGroup)?.removeView(popupView)
+            popupView
+          },
+        )
+      }
+    }
+  }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+private fun configureWebViewSettings(webView: WebView) {
+  webView.settings.apply {
+    javaScriptEnabled = true
+    domStorageEnabled = true
+    databaseEnabled = true
+    setGeolocationEnabled(true)
+    loadsImagesAutomatically = true
+    useWideViewPort = true
+    loadWithOverviewMode = true
+    setSupportZoom(true)
+    builtInZoomControls = true
+    displayZoomControls = false
+    setSupportMultipleWindows(true)
+    javaScriptCanOpenWindowsAutomatically = true
+    mediaPlaybackRequiresUserGesture = false
+    allowFileAccess = false
+    allowContentAccess = false
+    mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+    cacheMode = WebSettings.LOAD_DEFAULT
+    userAgentString = buildCleanMobileUserAgent(userAgentString)
+  }
+  val cookieManager = CookieManager.getInstance()
+  cookieManager.setAcceptCookie(true)
+  cookieManager.setAcceptThirdPartyCookies(webView, true)
+}
+
+private fun buildCleanMobileUserAgent(rawUa: String): String {
+  return rawUa
+    .replace("; wv", "")
+    .replace(Regex("""Version/\d+\.\d+\s*"""), "")
+    .replace(Regex("""\s{2,}"""), " ")
+    .trim()
+}
+
+private fun handleCustomSchemeUrl(context: Context, view: WebView?, uri: Uri): Boolean {
+  val scheme = uri.scheme?.lowercase() ?: return false
+  if (scheme == "http" || scheme == "https" || scheme == "about") {
+    return false
+  }
+  if (scheme == "intent") {
+    runCatching {
+      val intent = Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
+      val fallbackUrl = intent.getStringExtra("browser_fallback_url")
+      if (!fallbackUrl.isNullOrBlank()) {
+        view?.loadUrl(fallbackUrl)
+      } else {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+      }
+    }
+    return true
+  }
+  runCatching {
+    val intent =
+      Intent(Intent.ACTION_VIEW, uri).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+    context.startActivity(intent)
+  }
+  return true
 }
 
 private fun isNetworkAvailable(context: Context): Boolean {

@@ -9,4 +9,6 @@
     <string name="exit_dialog_message">Are you sure you want to close the application?</string>
     <string name="exit_confirm">Exit</string>
     <string name="cancel">Cancel</string>
+    <string name="popup_close_desc">Close sign-in window</string>
+    <string name="popup_signin_title">Google Sign-In</string>
 </resources>

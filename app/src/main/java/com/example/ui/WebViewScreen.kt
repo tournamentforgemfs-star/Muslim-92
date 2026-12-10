@@ -1,19 +1,24 @@
 package com.example.ui
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
-import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
+import android.webkit.GeolocationPermissions
+import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
@@ -58,6 +63,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,11 +78,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import com.example.AppConfig
 import com.example.R
 import com.example.ui.theme.IslamicGreen
 import com.example.ui.theme.IslamicGreenTint
 import com.example.ui.theme.PureWhite
+import kotlinx.coroutines.delay
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -86,12 +94,16 @@ fun FullScreenWebViewScreen(
   onExitApp: () -> Unit,
 ) {
   val context = LocalContext.current
+  val mainHandler = remember { Handler(Looper.getMainLooper()) }
   var isLoading by remember { mutableStateOf(true) }
   var hasError by remember { mutableStateOf(!isNetworkAvailable(context)) }
   var showExitDialog by remember { mutableStateOf(false) }
   var fullscreenView by remember { mutableStateOf<View?>(null) }
   var fullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
   var fileUploadCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+  var pendingWebPermissionRequest by remember { mutableStateOf<PermissionRequest?>(null) }
+  var pendingGeoOrigin by remember { mutableStateOf<String?>(null) }
+  var pendingGeoCallback by remember { mutableStateOf<GeolocationPermissions.Callback?>(null) }
 
   val filePickerLauncher =
     rememberLauncherForActivityResult(
@@ -99,6 +111,40 @@ fun FullScreenWebViewScreen(
     ) { uris ->
       fileUploadCallback?.onReceiveValue(uris.toTypedArray())
       fileUploadCallback = null
+    }
+
+  val audioPermissionLauncher =
+    rememberLauncherForActivityResult(
+      contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+      val req = pendingWebPermissionRequest
+      pendingWebPermissionRequest = null
+      if (req != null) {
+        if (granted) {
+          val grantedResources =
+            req.resources.filter { it == PermissionRequest.RESOURCE_AUDIO_CAPTURE }.toTypedArray()
+          if (grantedResources.isNotEmpty()) {
+            req.grant(grantedResources)
+          } else {
+            req.deny()
+          }
+        } else {
+          req.deny()
+        }
+      }
+    }
+
+  val locationPermissionLauncher =
+    rememberLauncherForActivityResult(
+      contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+      val origin = pendingGeoOrigin
+      val callback = pendingGeoCallback
+      pendingGeoOrigin = null
+      pendingGeoCallback = null
+      if (origin != null && callback != null) {
+        callback.invoke(origin, granted, false)
+      }
     }
 
   val webView =
@@ -116,6 +162,7 @@ fun FullScreenWebViewScreen(
           javaScriptEnabled = true
           domStorageEnabled = true
           databaseEnabled = true
+          setGeolocationEnabled(true)
           loadsImagesAutomatically = true
           useWideViewPort = true
           loadWithOverviewMode = true
@@ -223,6 +270,59 @@ fun FullScreenWebViewScreen(
 
         webChromeClient =
           object : WebChromeClient() {
+            override fun onPermissionRequest(request: PermissionRequest?) {
+              if (request == null) return
+              mainHandler.post {
+                val wantsAudio =
+                  request.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
+                if (!wantsAudio) {
+                  request.deny()
+                  return@post
+                }
+                val hasRecordAudio =
+                  ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO,
+                  ) == PackageManager.PERMISSION_GRANTED
+                if (hasRecordAudio) {
+                  request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+                } else {
+                  pendingWebPermissionRequest?.deny()
+                  pendingWebPermissionRequest = request
+                  audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+              }
+            }
+
+            override fun onPermissionRequestCanceled(request: PermissionRequest?) {
+              mainHandler.post {
+                if (pendingWebPermissionRequest == request) {
+                  pendingWebPermissionRequest = null
+                }
+              }
+            }
+
+            override fun onGeolocationPermissionsShowPrompt(
+              origin: String?,
+              callback: GeolocationPermissions.Callback?,
+            ) {
+              if (origin == null || callback == null) return
+              mainHandler.post {
+                val hasCoarse =
+                  ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                  ) == PackageManager.PERMISSION_GRANTED
+                if (hasCoarse) {
+                  callback.invoke(origin, true, false)
+                } else {
+                  pendingGeoOrigin = origin
+                  pendingGeoCallback = callback
+                  locationPermissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+                }
+              }
+            }
+
             override fun onCreateWindow(
               view: WebView?,
               isDialog: Boolean,
@@ -257,7 +357,7 @@ fun FullScreenWebViewScreen(
             }
 
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
-              if (newProgress >= 75) {
+              if (newProgress >= 35) {
                 isLoading = false
               }
             }
@@ -308,9 +408,9 @@ fun FullScreenWebViewScreen(
     }
   }
 
-  androidx.compose.runtime.LaunchedEffect(isLoading) {
+  LaunchedEffect(isLoading) {
     if (isLoading) {
-      kotlinx.coroutines.delay(5000L)
+      delay(3500L)
       isLoading = false
     }
   }
@@ -369,35 +469,18 @@ fun FullScreenWebViewScreen(
       )
     }
 
-    // Minimal Non-Blocking Loading Indicator (auto-hides once loaded)
+    // Minimal initial loader until website's own green loading banner starts painting
     AnimatedVisibility(
       visible = isLoading && !hasError,
       enter = fadeIn(),
       exit = fadeOut(),
       modifier = Modifier.align(Alignment.Center),
     ) {
-      Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = PureWhite.copy(alpha = 0.94f),
-        shadowElevation = 4.dp,
-      ) {
-        Column(
-          modifier = Modifier.padding(horizontal = 24.dp, vertical = 18.dp),
-          horizontalAlignment = Alignment.CenterHorizontally,
-          verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-          CircularProgressIndicator(
-            color = IslamicGreen,
-            strokeWidth = 3.dp,
-            modifier = Modifier.size(34.dp).testTag("webview_loading_indicator"),
-          )
-          Text(
-            text = stringResource(R.string.loading_website),
-            style = MaterialTheme.typography.bodySmall,
-            color = IslamicGreen,
-          )
-        }
-      }
+      CircularProgressIndicator(
+        color = IslamicGreen,
+        strokeWidth = 3.dp,
+        modifier = Modifier.size(34.dp).testTag("webview_loading_indicator"),
+      )
     }
 
     // Fullscreen Video Overlay
